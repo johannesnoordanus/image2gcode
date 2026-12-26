@@ -2,25 +2,19 @@
 image2gcode: convert an image to gcode.
 """
 
-import os
-import sys
 import math
-import argparse
-from argparse import Namespace
-from datetime import datetime
-from collections import namedtuple
 from collections.abc import Callable
 from typing import Any
 from typing import Tuple
 
-from PIL import Image
 import numpy as np
-
-from image2gcode.boundingbox import Boundingbox
 
 # pip install nptyping[complete]
 # https://github.com/ramonhagenaars/nptyping/blob/master/USERDOCS.md#Quickstart
 from nptyping import NDArray, UInt8, Shape
+
+from image2gcode.boundingbox import Boundingbox
+
 
 class Image2gcode:
     """
@@ -114,6 +108,7 @@ class Image2gcode:
             """
             nonlocal gcode
             nonlocal head
+            nonlocal last_Y
 
             # we are at the end of a scan line
             if args["overscan"] and head[1] == Y and lastnoise is not None:
@@ -132,7 +127,11 @@ class Image2gcode:
                 overscandelta, Yd = XYdelta((overscanpixels,Y))
                 # emit overscan pixels
                 overscan = "180" if (args["overscan"] and args["showoverscan"]) else "0"
-                gcode += [f"X{overscandelta}Y{Yd}S{overscan}"]
+                if last_Y is None or last_Y != Yd:
+                    gcode += [f"X{overscandelta}Y{Yd}S{overscan}"]
+                    last_Y = Yd
+                else:
+                    gcode += [f"X{overscandelta}S{overscan}"]
 
                 # head at this location
                 head = (overscanpixels,Y)
@@ -144,10 +143,12 @@ class Image2gcode:
             :param lastnoise: location of the last 'noise' point
             :return: gcode to move the head to this location
             """
+            nonlocal last_Y
+
             code = ''
             # we are at the beginning of a scan line
             if args["overscan"] and head[1] != Y:
-                # the laser head is still at aprevious line and is moved to this line, just a few
+                # the laser head is still at a previous line and is moved to this line, just a few
                 # pixels before the start of a contour of this image
                 if left2right:
                     # go to next line and start overscan pixels earlier
@@ -163,7 +164,11 @@ class Image2gcode:
                 overscandelta, lastnoisedelta = XYdelta((overscanpixels,lastnoise[1]))
 
                 # go to overscan position
-                code = f"X{overscandelta}Y{lastnoisedelta}S0\n"
+                if last_Y is None or last_Y != lastnoisedelta:
+                    code = f"X{overscandelta}Y{lastnoisedelta}S0\n"
+                    last_Y = lastnoisedelta
+                else:
+                    code = f"X{overscandelta}S0\n"
             return code
 
         def handle_lastnoise(lastnoise) -> str:
@@ -173,6 +178,8 @@ class Image2gcode:
             :param lastnoise: location of the last 'noise' point
             :return: gcode to move the head to this location
             """
+            nonlocal last_Y
+
             code = ""
             if lastnoise:
                 # head is not at correct location, go there
@@ -193,7 +200,11 @@ class Image2gcode:
                     # normal speed
                     code = handle_overscan_at_begin_of_line(lastnoise)
                     overscan = "180" if (args["overscan"] and args["showoverscan"]) else "0"
-                    code += f"X{XYlastnoise[0]}Y{XYlastnoise[1]}S{overscan}\n"
+                    if last_Y is None or last_Y != XYlastnoise[1]:
+                        code += f"X{XYlastnoise[0]}Y{XYlastnoise[1]}S{overscan}\n"
+                        last_Y = XYlastnoise[1]
+                    else:
+                        code += f"X{XYlastnoise[0]}Y{XYlastnoise[1]}S{overscan}\n"
 
                 # update bounding box
                 self.bbox.update(XYlastnoise)
@@ -243,6 +254,8 @@ class Image2gcode:
             # For example: drawing from X0 to X2 with value S10 corresponds to setting [0] = S10 and [1] = S10
             # Note also that drawing form left to right differs subtly from the reverse
 
+            # emit Yd only once
+            last_Y = None
             # draw this pixel line
             for count, pixel in enumerate(line):
                 laserpow = self._power(pixel, args["maxpower"], args["poweroffset"], args["invert"])
@@ -262,15 +275,15 @@ class Image2gcode:
                         code = handle_lastnoise(lastnoise)
 
                         # emit point
-                        if self._transformation is not None:
-                            Xd, Yd = XYdelta((X,Y))
+                        Xd, Yd = XYdelta((X,Y))
+                        if last_Y is None or last_Y != Yd:
                             code += f"X{Xd}Y{Yd}S{prev_pow}"
-                            # update bbox
-                            self.bbox.update((Xd,Yd))
+                            last_Y = Yd
                         else:
-                            code += f"X{X}S{prev_pow}"
-                            # update bbox
-                            self.bbox.update((X,Y))
+                            code += f"X{Xd}S{prev_pow}"
+                        # update bbox
+                        self.bbox.update((Xd,Yd))
+
                         gcode += [code]
 
                         # head at this location
